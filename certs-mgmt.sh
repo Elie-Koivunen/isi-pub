@@ -11,6 +11,20 @@
 # functionality to install, list, and package certificates for distribution.
 #
 # CHANGELOG:
+#   1.15.0 - Added SmartSync certificate management operations (isi dm certificates)
+#           - Added --smartsync-ca-import to import SmartSync CA certificates
+#           - Added --smartsync-ca-list to list SmartSync CA certificates
+#           - Added --smartsync-ca-view[=ID] to view SmartSync CA details
+#           - Added --smartsync-ca-delete[=ID] to delete SmartSync CA
+#           - Added --smartsync-ca-export[=ID] to export SmartSync CA
+#           - Added --smartsync-id-import to import SmartSync ID certificates
+#           - Added --smartsync-id-list to list SmartSync ID certificates
+#           - Added --smartsync-id-view[=ID] to view SmartSync ID details
+#           - Added --smartsync-id-delete[=ID] to delete SmartSync ID
+#           - Added --smartsync-id-export[=ID] to export SmartSync ID
+#           - Added --smartsync-id-generate to generate SmartSync ID certificates
+#           - Added --smartsync-auto-generate to auto-generate SmartSync certificates
+#           - SmartSync certificates use "smartsync" naming convention (not synciq/siq)
 #   1.14.0 - Added webadmin certificate management operations (isi certificate server)
 #           - Added --webadmin-cert-generate to generate webadmin server certificates
 #           - Added --webadmin-cert-list to list webadmin certificates
@@ -230,7 +244,7 @@ set -e
 # Configuration and Metadata
 ################################################################################
 
-SCRIPT_VERSION="1.14.0"
+SCRIPT_VERSION="1.15.0"
 SCRIPT_NAME="certs-mgmt"
 SCRIPT_AUTHOR="Elie.Koivunen@dell.com"
 SCRIPT_DATE="2024-11-19"
@@ -306,6 +320,30 @@ SERVERS_LIST=false
 PEER_VIEW=false
 PEERS_LIST=false
 
+# SmartSync Certificate Management Variables
+SMARTSYNC_CA_IMPORT=""
+SMARTSYNC_CA_GENERATE=false
+SMARTSYNC_ID_GENERATE=false
+SMARTSYNC_CA_LIST=false
+SMARTSYNC_CA_VIEW=false
+SMARTSYNC_CA_VIEW_ID=""
+SMARTSYNC_CA_DELETE=false
+SMARTSYNC_CA_DELETE_ID=""
+SMARTSYNC_CA_EXPORT=false
+SMARTSYNC_CA_EXPORT_ID=""
+SMARTSYNC_ID_IMPORT=""
+SMARTSYNC_ID_LIST=false
+SMARTSYNC_ID_VIEW=false
+SMARTSYNC_ID_VIEW_ID=""
+SMARTSYNC_ID_DELETE=false
+SMARTSYNC_ID_DELETE_ID=""
+SMARTSYNC_ID_EXPORT=false
+SMARTSYNC_ID_EXPORT_ID=""
+SMARTSYNC_AUTO_GENERATE=false
+SMARTSYNC_AUTO_IMPORT_ALL=false
+SMARTSYNC_TGZ=false
+SMARTSYNC_CLUSTERS=""
+
 # Root CA file for server cert generation
 ROOTCA_SOURCE=""
 
@@ -337,17 +375,17 @@ log() {
     level="$1"
     shift
     message="$*"
-    timestamp=$(date '+%Y-%m-%d %H:%M:%S')
+    local log_timestamp=$(date '+%Y-%m-%d %H:%M:%S')
     
     case "$level" in
         ERROR)
-            printf "[ERROR] %s - %s\n" "$timestamp" "$message" >&2
+            printf "[ERROR] %s - %s\n" "$log_timestamp" "$message" >&2
             ;;
         WARN)
-            printf "[WARN] %s - %s\n" "$timestamp" "$message" >&2
+            printf "[WARN] %s - %s\n" "$log_timestamp" "$message" >&2
             ;;
         INFO)
-            printf "[INFO] %s - %s\n" "$timestamp" "$message"
+            printf "[INFO] %s - %s\n" "$log_timestamp" "$message"
             ;;
         DEBUG)
             if [ "$VERBOSE" = true ]; then
@@ -373,28 +411,28 @@ Release Date: ${SCRIPT_DATE}
 Usage: ${SCRIPT_NAME} [OPTIONS]
 
 Operations:
-  --siq-certs-auto-generate              Auto-generate all certificates (Root CA + clusters)
-  --siq-certs-auto-import-rootca         Auto-import generated Root CA (use with --siq-certs-auto-generate)
-  --siq-certs-auto-import-all            Auto-import all generated certificates (Root CA, server, peer)
+  --siq-certs-auto-generate             Auto-generate all certificates (Root CA + clusters)
+  --siq-certs-auto-import-rootca        Auto-import generated Root CA (use with --siq-certs-auto-generate)
+  --siq-certs-auto-import-all           Auto-import all generated certificates (Root CA, server, peer)
   --siq-certs-tgz                       Create .tgz package with certificates and import commands
   --siq-certs-check-expiry[=DAYS]       Check certificate expiration (default: 30 days)
   --siq-certs-validate                  Validate installed certificates
 
-  --siq-certs-rootca-generate            Generate Root CA certificate only
-  --siq-certs-rootca-list                List Root CA certificates
-  --siq-certs-rootca-view[=ID]           View Root CA details (optional ID)
-  --siq-certs-rootca-import[=FILE]       Import Root CA certificate (optional file path)
-  --siq-certs-rootca-delete[=ID]         Delete Root CA certificate (optional ID, prompts if not provided)
-  --siq-certs-rootca-export[=ID]         Export Root CA certificate (optional ID, prompts if not provided)
-  --siq-certs-rootca-source=FILENAME     Root CA source file for server cert generation
-                                         (required for --siq-certs-server-generate)
+  --siq-certs-rootca-generate           Generate Root CA certificate only
+  --siq-certs-rootca-list               List Root CA certificates
+  --siq-certs-rootca-view[=ID]          View Root CA details (optional ID)
+  --siq-certs-rootca-import[=FILE]      Import Root CA certificate (optional file path)
+  --siq-certs-rootca-delete[=ID]        Delete Root CA certificate (optional ID, prompts if not provided)
+  --siq-certs-rootca-export[=ID]        Export Root CA certificate (optional ID, prompts if not provided)
+  --siq-certs-rootca-source=FILENAME    Root CA source file for server cert generation
+                                        (required for --siq-certs-server-generate)
 
-  --siq-certs-server-generate            Generate server certificates only
-  --siq-certs-server-list                List currently imported server certificates
-  --siq-certs-server-view[=ID]           View server certificate details
-  --siq-certs-server-import=CLUSTER      Import server certificate for cluster
-  --siq-certs-server-delete[=ID]         Delete server certificate (optional ID, prompts if not provided)
-  --siq-certs-server-export[=ID]         Export server certificate (optional ID, prompts if not provided)
+  --siq-certs-server-generate           Generate server certificates only
+  --siq-certs-server-list               List currently imported server certificates
+  --siq-certs-server-view[=ID]          View server certificate details
+  --siq-certs-server-import=CLUSTER     Import server certificate for cluster
+  --siq-certs-server-delete[=ID]        Delete server certificate (optional ID, prompts if not provided)
+  --siq-certs-server-export[=ID]        Export server certificate (optional ID, prompts if not provided)
 
   --siq-certs-peer-generate             Generate peer certificates only
   --siq-certs-peer-list                 List currently imported peer certificates
@@ -404,46 +442,62 @@ Operations:
   --siq-certs-peer-export[=ID]          Export peer certificate (optional ID, prompts if not provided)
 
 Webadmin Certificate Operations (isi certificate server):
-  --webadmin-cert-generate             Generate webadmin server certificate
-  --webadmin-cert-list                 List currently imported webadmin certificates
-  --webadmin-cert-view[=ID]            View webadmin certificate details
-  --webadmin-cert-import=FILENAME      Import webadmin certificate
-  --webadmin-cert-delete[=ID]          Delete webadmin certificate (optional ID, prompts if not provided)
-  --webadmin-cert-export[=ID]          Export webadmin certificate (optional ID, prompts if not provided)
-  --webadmin-cert-default-set[=NAME]  Set webadmin certificate as default by name (optional, prompts if not provided)
-  --webadmin-cert-default-view         View current default webadmin certificate
-                                        Uses: isi certificate settings modify --default-https-certificate
-                                        Export path: /ifs/.ifsvar/modules/isi_certs/system/server/zone_1/certs
+  --webadmin-cert-generate              Generate webadmin server certificate
+  --webadmin-cert-list                  List currently imported webadmin certificates
+  --webadmin-cert-view[=ID]             View webadmin certificate details
+  --webadmin-cert-import=FILENAME       Import webadmin certificate
+  --webadmin-cert-delete[=ID]           Delete webadmin certificate (optional ID, prompts if not provided)
+  --webadmin-cert-export[=ID]           Export webadmin certificate (optional ID, prompts if not provided)
+  --webadmin-cert-default-set[=NAME]    Set webadmin certificate as default by name (optional, prompts if not provided)
+  --webadmin-cert-default-view          View current default webadmin certificate
+
+SmartSync Certificate Operations (isi dm certificates):
+  --smartsync-ca-generate               Generate SmartSync CA certificate
+  --smartsync-ca-import=PATH            Import SmartSync CA certificate
+  --smartsync-ca-list                   List SmartSync CA certificates
+  --smartsync-ca-view[=ID]              View SmartSync CA details (optional ID)
+  --smartsync-ca-delete[=ID]            Delete SmartSync CA (optional ID, prompts if not provided)
+  --smartsync-ca-export[=ID]            Export SmartSync CA (optional ID, prompts if not provided)
+  --smartsync-id-import=PATH            Import SmartSync ID certificate
+  --smartsync-id-list                   List SmartSync ID certificates
+  --smartsync-id-view[=ID]              View SmartSync ID details (optional ID)
+  --smartsync-id-delete[=ID]            Delete SmartSync ID (optional ID, prompts if not provided)
+  --smartsync-id-export[=ID]            Export SmartSync ID (optional ID, prompts if not provided)
+  --smartsync-id-generate               Generate SmartSync ID certificates (requires --smartsync-clusters)
+  --smartsync-auto-generate             Auto-generate all SmartSync certificates (CA + ID)
+  --smartsync-auto-import-all           Auto-import all SmartSync certificates
+  --smartsync-tgz                       Create TGZ package for SmartSync certificates
+  --smartsync-clusters=CLUSTERS         Comma-separated list of cluster names for SmartSync
 
 Required Options:
-  --siq-clusters=CLUSTERS                 Comma-separated list of cluster names
-                                          (required for --siq-certs-auto-generate, --siq-certs-server-generate)
-  --siq-server=CLUSTERS                  Comma-separated list of server clusters
-                                          (for --siq-certs-auto-generate, separate from peers)
+  --siq-clusters=CLUSTERS               Comma-separated list of cluster names
+                                        (required for --siq-certs-auto-generate, --siq-certs-server-generate)
+  --siq-server=CLUSTERS                 Comma-separated list of server clusters
+                                        (for --siq-certs-auto-generate, separate from peers)
   --siq-peers=CLUSTERS                  Comma-separated list of peer clusters
-                                          (for --siq-certs-auto-generate, separate from servers)
-  --siq-certs-param-ca-name=NAME          CA name
-                                          (required for --siq-certs-rootca-generate)
+                                        (for --siq-certs-auto-generate, separate from servers)
+  --siq-certs-param-ca-name=NAME        CA name
+                                        (required for --siq-certs-rootca-generate)
 
 Optional parameters:
-  --siq-certs-path=PATH                   Working directory for certificates
-                                          (default: ${DEFAULT_CERTS_PATH})
-  --siq-certs-param-validity=DAYS         Certificate validity in days
-                                          (default: ${DEFAULT_CERT_VALIDITY_DAYS})
-  --siq-certs-param-key-size=SIZE         RSA key size
-                                          (default: ${DEFAULT_KEY_SIZE})
-  --siq-certs-param-country=COUNTRY       Country code
-                                          (default: ${DEFAULT_COUNTRY})
-  --siq-certs-param-org=ORG              Organization name
-                                          (default: ${DEFAULT_ORGANIZATION})
-  --siq-certs-param-cn=CN                 Common name
-                                          (default: ${DEFAULT_COMMON_NAME})
-  --siq-certs-param-ca-name=NAME          CA name
-                                          (default: ${DEFAULT_CA_NAME})
-  --siq-certs-archive[=PATH]              Archive certs directory (default: /ifs/data/admin/certs)
-  --force                                 Force operation without prompts (use with --siq-certs-archive, --siq-certs-rootca-delete)
-  --verbose                               Enable verbose/debug output
-  --help                                  Display this help menu
+  --siq-certs-path=PATH                 Working directory for certificates
+                                        (default: ${DEFAULT_CERTS_PATH})
+  --siq-certs-param-validity=DAYS       Certificate validity in days
+                                        (default: ${DEFAULT_CERT_VALIDITY_DAYS})
+  --siq-certs-param-key-size=SIZE       RSA key size
+                                        (default: ${DEFAULT_KEY_SIZE})
+  --siq-certs-param-country=COUNTRY     Country code
+                                        (default: ${DEFAULT_COUNTRY})
+  --siq-certs-param-org=ORG             Organization name
+                                        (default: ${DEFAULT_ORGANIZATION})
+  --siq-certs-param-cn=CN               Common name
+                                        (default: ${DEFAULT_COMMON_NAME})
+  --siq-certs-param-ca-name=NAME        CA name
+                                        (default: ${DEFAULT_CA_NAME})
+  --siq-certs-archive[=PATH]            Archive certs directory (default: /ifs/data/admin/certs)
+  --force                               Force operation without prompts (use with --siq-certs-archive, --siq-certs-rootca-delete)
+  --verbose                             Enable verbose/debug output
+  --help                                Display this help menu
 
 Certificate File Types:
   .pem    - Privacy Enhanced Mail format (Base64 encoded)
@@ -1992,6 +2046,661 @@ webadmin_view_default() {
     isi certificate server view --id="$short_id" 2>/dev/null || log ERROR "Failed to view certificate with ID: $short_id"
 }
 
+################################################################################
+# SmartSync Certificate Management Functions
+################################################################################
+
+smartsync_ca_import() {
+    cert_file="$1"
+    cert_name="$2"
+    
+    if [ -z "$cert_file" ]; then
+        log ERROR "Certificate file path required"
+        return 1
+    fi
+    
+    if [ ! -f "$cert_file" ]; then
+        log ERROR "Certificate file not found: $cert_file"
+        return 1
+    fi
+    
+    if [ -z "$cert_name" ]; then
+        cert_name=$(basename "$cert_file" .pem)
+    fi
+    
+    log INFO "=== Importing SmartSync CA ==="
+    log INFO "Certificate file: $cert_file"
+    log INFO "CA name: $cert_name"
+    
+    isi dm certificates ca create "$cert_file" --name="$cert_name" || {
+        log ERROR "Failed to import SmartSync CA"
+        return 1
+    }
+    
+    log INFO "SmartSync CA imported successfully: $cert_name"
+    smartsync_ca_list
+}
+
+smartsync_ca_list() {
+    log INFO "=== SmartSync CA Certificates ==="
+    isi dm certificates ca list 2>/dev/null || log ERROR "Failed to list SmartSync CA certificates"
+}
+
+smartsync_ca_view() {
+    ca_id="$1"
+    
+    if [ -z "$ca_id" ]; then
+        smartsync_ca_list
+        printf "Enter the SmartSync CA ID to view: "
+        read ca_id
+        if [ -z "$ca_id" ]; then
+            log ERROR "No ID provided"
+            return 1
+        fi
+    fi
+    
+    log INFO "=== SmartSync CA Certificate Details ==="
+    isi dm certificates ca view --id="$ca_id" 2>/dev/null || log ERROR "Failed to view SmartSync CA with ID: $ca_id"
+}
+
+smartsync_ca_delete() {
+    ca_id="$1"
+    
+    if [ -z "$ca_id" ]; then
+        # List available SmartSync CA certificates
+        log INFO "=== Available SmartSync CA Certificates ==="
+        cert_list=$(isi dm certificates ca list 2>/dev/null)
+        echo "$cert_list"
+        
+        # Get the total count from the output
+        cert_count=$(echo "$cert_list" | grep "Total:" | awk '{print $2}')
+        
+        if [ -z "$cert_count" ] || [ "$cert_count" -eq 0 ]; then
+            log ERROR "No SmartSync CA certificates found"
+            return 1
+        fi
+        
+        # Always prompt for selection
+        echo ""
+        printf "Enter the SmartSync CA ID to delete: "
+        read selected_id
+        if [ -z "$selected_id" ]; then
+            log ERROR "No ID provided"
+            return 1
+        fi
+        ca_id="$selected_id"
+    fi
+    
+    log INFO "=== Deleting SmartSync CA ==="
+    log INFO "CA ID: $ca_id"
+    
+    if [ "$FORCE" != true ]; then
+        printf "Continue? (yes/no): "
+        read response
+        if [ "$response" != "yes" ]; then
+            log INFO "Operation cancelled by user."
+            return 0
+        fi
+    fi
+    
+    isi dm certificates ca delete --id="$ca_id" || {
+        log ERROR "Failed to delete SmartSync CA with ID: $ca_id"
+        return 1
+    }
+    
+    log INFO "SmartSync CA deleted successfully: $ca_id"
+}
+
+smartsync_ca_export() {
+    ca_id="$1"
+    
+    if [ -z "$ca_id" ]; then
+        # List available SmartSync CA certificates
+        log INFO "=== Available SmartSync CA Certificates ==="
+        cert_list=$(isi dm certificates ca list 2>/dev/null)
+        echo "$cert_list"
+        
+        # Get the total count from the output
+        cert_count=$(echo "$cert_list" | grep "Total:" | awk '{print $2}')
+        
+        if [ -z "$cert_count" ] || [ "$cert_count" -eq 0 ]; then
+            log ERROR "No SmartSync CA certificates found"
+            return 1
+        elif [ "$cert_count" -eq 1 ]; then
+            # Auto-select if only one certificate (get ID from the data line)
+            ca_id=$(echo "$cert_list" | awk 'NR==3 {print $1}')
+            log INFO "Auto-selected only available certificate: $ca_id"
+        else
+            # Prompt for selection in interactive mode
+            echo ""
+            printf "Enter the SmartSync CA ID to export: "
+            read selected_id
+            if [ -z "$selected_id" ]; then
+                log ERROR "No ID provided"
+                return 1
+            fi
+            ca_id="$selected_id"
+        fi
+    fi
+    
+    # Source path (system directory)
+    source_path="/ifs/.ifsvar/modules/isi_certs/lhotse/zone_1/certs"
+    
+    # Destination path (same as other certificate operations)
+    dest_path="${CERTS_PATH}/smartsync"
+    mkdir -p "$dest_path"
+    
+    log INFO "=== Exporting SmartSync CA ==="
+    log INFO "CA ID: $ca_id"
+    log INFO "Source path: $source_path"
+    log INFO "Destination path: $dest_path"
+    
+    if [ ! -d "$source_path" ]; then
+        log ERROR "Source path does not exist: $source_path"
+        return 1
+    fi
+    
+    # Copy certificate files from system directory
+    cert_file=$(find "$source_path" -name "${ca_id}*.crt" -type f 2>/dev/null | head -1)
+    if [ -n "$cert_file" ]; then
+        cert_basename=$(basename "$cert_file" .crt)
+        new_name="${cert_basename}-smartsync-EXPORTED.crt"
+        cp "$cert_file" "${dest_path}/${new_name}" || {
+            log ERROR "Failed to copy certificate file"
+            return 1
+        }
+        log INFO "SmartSync CA exported successfully: ${new_name}"
+    else
+        log ERROR "CA file not found for ID: $ca_id"
+        return 1
+    fi
+}
+
+smartsync_id_import() {
+    cert_file="$1"
+    
+    if [ -z "$cert_file" ]; then
+        log ERROR "Certificate file path required"
+        return 1
+    fi
+    
+    if [ ! -f "$cert_file" ]; then
+        log ERROR "Certificate file not found: $cert_file"
+        return 1
+    fi
+    
+    # Find key file
+    cert_dir=$(dirname "$cert_file")
+    cert_basename=$(basename "$cert_file" .pem)
+    key_file="${cert_dir}/${cert_basename}.key"
+    
+    if [ ! -f "$key_file" ]; then
+        log ERROR "Key file not found: $key_file"
+        return 1
+    fi
+    
+    cert_name="$cert_basename"
+    
+    log INFO "=== Importing SmartSync ID Certificate ==="
+    log INFO "Certificate file: $cert_file"
+    log INFO "Key file: $key_file"
+    log INFO "ID name: $cert_name"
+    
+    isi dm certificates identity create "$cert_file" --certificate-key-path="$key_file" --name="$cert_name" || {
+        log ERROR "Failed to import SmartSync identity certificate"
+        return 1
+    }
+    
+    log INFO "SmartSync identity certificate imported successfully: $cert_name"
+    smartsync_id_list
+}
+
+smartsync_id_list() {
+    log INFO "=== SmartSync ID Certificates ==="
+    isi dm certificates identity list 2>/dev/null || log ERROR "Failed to list SmartSync ID certificates"
+}
+
+smartsync_id_view() {
+    identity_id="$1"
+    
+    if [ -z "$identity_id" ]; then
+        smartsync_id_list
+        printf "Enter the SmartSync ID to view: "
+        read identity_id
+        if [ -z "$identity_id" ]; then
+            log ERROR "No ID provided"
+            return 1
+        fi
+    fi
+    
+    log INFO "=== SmartSync ID Certificate Details ==="
+    isi dm certificates identity view --id="$identity_id" 2>/dev/null || log ERROR "Failed to view SmartSync ID with ID: $identity_id"
+}
+
+smartsync_id_delete() {
+    identity_id="$1"
+    
+    if [ -z "$identity_id" ]; then
+        # List available SmartSync ID certificates
+        log INFO "=== Available SmartSync ID Certificates ==="
+        cert_list=$(isi dm certificates identity list 2>/dev/null)
+        echo "$cert_list"
+        
+        # Get the total count from the output
+        cert_count=$(echo "$cert_list" | grep "Total:" | awk '{print $2}')
+        
+        if [ -z "$cert_count" ] || [ "$cert_count" -eq 0 ]; then
+            log ERROR "No SmartSync ID certificates found"
+            return 1
+        fi
+        
+        # Always prompt for selection
+        echo ""
+        printf "Enter the SmartSync ID to delete: "
+        read selected_id
+        if [ -z "$selected_id" ]; then
+            log ERROR "No ID provided"
+            return 1
+        fi
+        identity_id="$selected_id"
+    fi
+    
+    log INFO "=== Deleting SmartSync ID ==="
+    log INFO "ID: $identity_id"
+    
+    if [ "$FORCE" != true ]; then
+        printf "Continue? (yes/no): "
+        read response
+        if [ "$response" != "yes" ]; then
+            log INFO "Operation cancelled by user."
+            return 0
+        fi
+    fi
+    
+    isi dm certificates identity delete --id="$identity_id" || {
+        log ERROR "Failed to delete SmartSync identity with ID: $identity_id"
+        return 1
+    }
+    
+    log INFO "SmartSync identity deleted successfully: $identity_id"
+}
+
+smartsync_id_export() {
+    identity_id="$1"
+    
+    if [ -z "$identity_id" ]; then
+        # List available SmartSync identity certificates
+        log INFO "=== Available SmartSync ID Certificates ==="
+        cert_list=$(isi dm certificates identity list 2>/dev/null)
+        echo "$cert_list"
+        
+        # Get the total count from the output
+        cert_count=$(echo "$cert_list" | grep "Total:" | awk '{print $2}')
+        
+        if [ -z "$cert_count" ] || [ "$cert_count" -eq 0 ]; then
+            log ERROR "No SmartSync ID certificates found"
+            return 1
+        elif [ "$cert_count" -eq 1 ]; then
+            # Auto-select if only one certificate (get ID from the data line)
+            identity_id=$(echo "$cert_list" | awk 'NR==3 {print $1}')
+            log INFO "Auto-selected only available certificate: $identity_id"
+        else
+            # Prompt for selection in interactive mode
+            echo ""
+            printf "Enter the SmartSync ID to export: "
+            read selected_id
+            if [ -z "$selected_id" ]; then
+                log ERROR "No ID provided"
+                return 1
+            fi
+            identity_id="$selected_id"
+        fi
+    fi
+    
+    # Source path (system directory)
+    source_path="/ifs/.ifsvar/modules/isi_certs/lhotse/zone_1/certs"
+    
+    # Destination path (same as other certificate operations)
+    dest_path="${CERTS_PATH}/smartsync"
+    mkdir -p "$dest_path"
+    
+    log INFO "=== Exporting SmartSync ID ==="
+    log INFO "ID: $identity_id"
+    log INFO "Source path: $source_path"
+    log INFO "Destination path: $dest_path"
+    
+    if [ ! -d "$source_path" ]; then
+        log ERROR "Source path does not exist: $source_path"
+        return 1
+    fi
+    
+    # Copy certificate files from system directory
+    cert_file=$(find "$source_path" -name "${identity_id}*.crt" -type f 2>/dev/null | head -1)
+    if [ -n "$cert_file" ]; then
+        cert_basename=$(basename "$cert_file" .crt)
+        new_name="${cert_basename}-smartsync-EXPORTED.crt"
+        cp "$cert_file" "${dest_path}/${new_name}" || {
+            log ERROR "Failed to copy certificate file"
+            return 1
+        }
+        log INFO "SmartSync identity exported successfully: ${new_name}"
+    else
+        log ERROR "Identity file not found for ID: $identity_id"
+        return 1
+    fi
+}
+
+smartsync_auto_generate() {
+    clusters="$1"
+    
+    if [ -z "$clusters" ]; then
+        log ERROR "Clusters required for SmartSync auto-generate"
+        return 1
+    fi
+    
+    log INFO "=== Auto-Generating SmartSync Certificates ==="
+    log INFO "Clusters: $clusters"
+    
+    # Generate SmartSync CA
+    log INFO "Generating SmartSync CA..."
+    smartsync_ca_generate
+    
+    # Generate identity certificates for each cluster
+    SMARTSYNC_CLUSTERS="$clusters"
+    smartsync_id_generate_all
+    
+    log INFO "SmartSync certificates generated successfully"
+}
+
+smartsync_ca_generate() {
+    log INFO "=== Generating SmartSync CA ==="
+    
+    # Create directory
+    timestamp=$(date +"%Y%m%d")
+    suffix=$(generate_suffix)
+    smartsync_dir="${CERTS_PATH}/smartsync/smartsync-ca-${timestamp}-${suffix}"
+    mkdir -p "$smartsync_dir"
+    
+    # Calculate expiry date
+    expiry_date=$(date -d "+${CERT_VALIDITY_DAYS:-3650} days" +"%d-%B-%Y" 2>/dev/null || date -v+${CERT_VALIDITY_DAYS:-3650}d +"%d-%B-%Y")
+    
+    log INFO "Expiry date: $expiry_date"
+    log INFO "Creating SmartSync CA certificate..."
+    
+    # Generate private key
+    ca_name="PowerScale-SmartSync-rootCA-${timestamp}-${suffix}"
+    key_file="${smartsync_dir}/${ca_name}.key"
+    openssl genrsa -out "$key_file" ${KEY_SIZE:-4096}
+    
+    # Generate self-signed certificate
+    cert_file="${smartsync_dir}/${ca_name}.pem"
+    subject="/C=${COUNTRY:-FI}/ST=EET/L=CyberTron/O=${ORGANIZATION:-PowerScale}/CN=${COMMON_NAME:-Millenial@Support.LoCaL}"
+    openssl req -new -x509 -key "$key_file" -out "$cert_file" -days ${CERT_VALIDITY_DAYS:-3650} -subj "$subject"
+    
+    # Generate CRT format
+    crt_file="${smartsync_dir}/${ca_name}.crt"
+    openssl x509 -in "$cert_file" -out "$crt_file"
+    
+    log INFO "SmartSync CA created successfully: ${ca_name}.pem"
+    log INFO "  Location: $smartsync_dir"
+    log INFO "  Files created:"
+    log INFO "    ${ca_name}.pem - SmartSync CA certificate (PEM format) - USE THIS for import"
+    log INFO "    ${ca_name}.crt - SmartSync CA certificate (CRT format) - Alternative format"
+    log INFO "    ${ca_name}.key - SmartSync CA private key - KEEP SECURE"
+    log INFO "  Recommended: Use ${ca_name}.pem for SmartSync CA import"
+}
+
+smartsync_id_generate_all() {
+    if [ -z "$SMARTSYNC_CLUSTERS" ]; then
+        log ERROR "No clusters specified. Use --smartsync-clusters=CLUSTERS"
+        return 1
+    fi
+    
+    log INFO "=== Generating SmartSync ID Certificates ==="
+    log INFO "Clusters: $SMARTSYNC_CLUSTERS"
+    
+    saved_IFS="$IFS"
+    IFS=','
+    for cluster in $SMARTSYNC_CLUSTERS; do
+        cluster=$(echo "$cluster" | tr -d ' ')
+        log INFO "Generating ID certificate for cluster: $cluster"
+        smartsync_id_generate "$cluster"
+    done
+    IFS="$saved_IFS"
+    
+    log INFO "SmartSync ID certificates generated successfully"
+}
+
+smartsync_id_generate() {
+    cluster="$1"
+    
+    log INFO "=== Generating SmartSync ID Certificate ==="
+    log INFO "Cluster: $cluster"
+    
+    # Find SmartSync CA
+    smartsync_ca_file=$(find_smartsync_ca)
+    if [ -z "$smartsync_ca_file" ]; then
+        log ERROR "SmartSync CA not found"
+        return 1
+    fi
+    
+    smartsync_ca_dir=$(dirname "$smartsync_ca_file")
+    
+    # Create directory
+    timestamp=$(date +"%Y%m%d")
+    suffix=$(generate_suffix)
+    identity_dir="${CERTS_PATH}/smartsync/smartsync-identity-${timestamp}-${suffix}"
+    mkdir -p "$identity_dir"
+    
+    # Calculate expiry date
+    expiry_date=$(date -d "+${CERT_VALIDITY_DAYS:-3650} days" +"%d-%B-%Y" 2>/dev/null || date -v+${CERT_VALIDITY_DAYS:-3650}d +"%d-%B-%Y")
+    
+    log INFO "Expiry date: $expiry_date"
+    log INFO "Timestamp: $timestamp"
+    
+    # Generate private key
+    cert_name="smartsync-identity-${cluster}-${timestamp}-${suffix}"
+    key_file="${identity_dir}/${cert_name}.key"
+    openssl genrsa -out "$key_file" ${KEY_SIZE:-4096}
+    
+    # Generate CSR
+    csr_file="${identity_dir}/${cert_name}.csr"
+    subject="/C=${COUNTRY:-FI}/ST=EET/L=CyberTron/O=${ORGANIZATION:-PowerScale}/CN=${cluster}"
+    openssl req -new -key "$key_file" -out "$csr_file" -subj "$subject"
+    
+    # Sign certificate with SmartSync CA
+    cert_file="${identity_dir}/${cert_name}.pem"
+    openssl x509 -req -in "$csr_file" -CA "$smartsync_ca_file" -CAkey "${smartsync_ca_dir}/PowerScale-SmartSync-rootCA-"*.key -CAcreateserial -out "$cert_file" -days ${CERT_VALIDITY_DAYS:-3650} -sha256
+    
+    # Generate CRT format
+    crt_file="${identity_dir}/${cert_name}.crt"
+    openssl x509 -in "$cert_file" -out "$crt_file"
+    
+    log INFO "SmartSync identity certificate created: ${cert_name}.pem"
+    log INFO "  Location: $identity_dir"
+}
+
+smartsync_create_tgz() {
+    log INFO "=== Creating SmartSync TGZ Package ==="
+    
+    # Find the most recent SmartSync CA and identity directories
+    smartsync_ca_dir=$(find "${CERTS_PATH}/smartsync" -type d -name "smartsync-ca-*" 2>/dev/null | sort -r | head -1)
+    smartsync_id_dir=$(find "${CERTS_PATH}/smartsync" -type d -name "smartsync-identity-*" 2>/dev/null | sort -r | head -1)
+    
+    if [ -z "$smartsync_ca_dir" ] || [ -z "$smartsync_id_dir" ]; then
+        log ERROR "SmartSync certificates not found. Please generate certificates first."
+        return 1
+    fi
+    
+    # Create package directory (matching SyncIQ pattern)
+    timestamp=$(date +"%Y%m%d")
+    suffix=$(generate_suffix)
+    package_name="package-${timestamp}-${suffix}"
+    package_dir="${DEFAULT_CERTS_PATH}/smartsync/${package_name}"
+    mkdir -p "$package_dir"
+    
+    log INFO "Package directory: $package_dir"
+    
+    # Copy CA certificates
+    log INFO "Copying SmartSync CA certificates..."
+    cp -r "$smartsync_ca_dir"/* "$package_dir/" 2>/dev/null
+    log INFO "  CA files copied from: $smartsync_ca_dir"
+    
+    # Copy identity certificates
+    log INFO "Copying SmartSync identity certificates..."
+    cp -r "$smartsync_id_dir"/* "$package_dir/" 2>/dev/null
+    log INFO "  Identity files copied from: $smartsync_id_dir"
+    
+    # Create import script
+    import_script="${package_dir}/import-smartsync-certs.sh"
+    log INFO "Creating import script: $import_script"
+    
+    echo '#!/bin/bash' > "$import_script"
+    echo '# SmartSync Certificate Import Script' >> "$import_script"
+    echo '# Generated by certs-mgmt.sh' >> "$import_script"
+    echo '' >> "$import_script"
+    echo 'CERT_DIR="$(dirname "$0")"' >> "$import_script"
+    echo '' >> "$import_script"
+    echo 'echo "=== Importing SmartSync Certificates ==="' >> "$import_script"
+    echo 'echo "Certificate directory: $CERT_DIR"' >> "$import_script"
+    echo '' >> "$import_script"
+    echo '# Import CA' >> "$import_script"
+    echo 'ca_file=$(find "$CERT_DIR" -name "PowerScale-SmartSync-rootCA-*.pem" -type f 2>/dev/null | head -1)' >> "$import_script"
+    echo 'if [ -n "$ca_file" ]; then' >> "$import_script"
+    echo '    ca_name=$(basename "$ca_file" .pem)' >> "$import_script"
+    echo '    echo "Importing SmartSync CA: $ca_name"' >> "$import_script"
+    echo '    isi dm certificates ca create "$ca_file" --name="$ca_name"' >> "$import_script"
+    echo '    if [ $? -eq 0 ]; then' >> "$import_script"
+    echo '        echo "SUCCESS: SmartSync CA imported successfully"' >> "$import_script"
+    echo '    else' >> "$import_script"
+    echo '        echo "ERROR: Failed to import SmartSync CA"' >> "$import_script"
+    echo '    fi' >> "$import_script"
+    echo 'else' >> "$import_script"
+    echo '    echo "ERROR: SmartSync CA file not found in $CERT_DIR"' >> "$import_script"
+    echo '    exit 1' >> "$import_script"
+    echo 'fi' >> "$import_script"
+    echo '' >> "$import_script"
+    echo '# Import identity' >> "$import_script"
+    echo 'id_file=$(find "$CERT_DIR" -name "smartsync-identity-*.pem" -type f 2>/dev/null | head -1)' >> "$import_script"
+    echo 'id_key=$(find "$CERT_DIR" -name "smartsync-identity-*.key" -type f 2>/dev/null | head -1)' >> "$import_script"
+    echo 'if [ -n "$id_file" ] && [ -n "$id_key" ]; then' >> "$import_script"
+    echo '    id_name=$(basename "$id_file" .pem)' >> "$import_script"
+    echo '    echo "Importing SmartSync identity: $id_name"' >> "$import_script"
+    echo '    isi dm certificates identity create "$id_file" --certificate-key-path="$id_key" --name="$id_name"' >> "$import_script"
+    echo '    if [ $? -eq 0 ]; then' >> "$import_script"
+    echo '        echo "SUCCESS: SmartSync identity imported successfully"' >> "$import_script"
+    echo '    else' >> "$import_script"
+    echo '        echo "ERROR: Failed to import SmartSync identity"' >> "$import_script"
+    echo '    fi' >> "$import_script"
+    echo 'else' >> "$import_script"
+    echo '    echo "ERROR: SmartSync identity files not found in $CERT_DIR"' >> "$import_script"
+    echo '    exit 1' >> "$import_script"
+    echo 'fi' >> "$import_script"
+    echo '' >> "$import_script"
+    echo 'echo "=== SmartSync Certificates Import Complete ==="' >> "$import_script"
+    chmod +x "$import_script"
+    
+    # Create tarball
+    cd "${DEFAULT_CERTS_PATH}/smartsync"
+    tar -czf "${package_name}.tar.gz" "${package_name}"
+    
+    log INFO "=== SmartSync TGZ Package Created Successfully ==="
+    log INFO "Package location: ${DEFAULT_CERTS_PATH}/smartsync/${package_name}.tar.gz"
+    log INFO "Package size: $(du -h "${package_name}.tar.gz" | cut -f1)"
+    log INFO "Package directory: $package_dir"
+    log INFO "Import script: $import_script"
+    log INFO ""
+    log INFO "To extract and import on another cluster:"
+    log INFO "  1. Copy ${package_name}.tar.gz to the target cluster"
+    log INFO "  2. Extract: tar -xzf ${package_name}.tar.gz"
+    log INFO "  3. Run: cd ${package_name} && ./import-smartsync-certs.sh"
+}
+
+smartsync_auto_import_all() {
+    log INFO "=== Auto-Importing SmartSync Certificates ==="
+    
+    # Find the most recent SmartSync CA and identity directories
+    smartsync_ca_dir=$(find "${CERTS_PATH}/smartsync" -type d -name "smartsync-ca-*" 2>/dev/null | sort -r | head -1)
+    smartsync_id_dir=$(find "${CERTS_PATH}/smartsync" -type d -name "smartsync-identity-*" 2>/dev/null | sort -r | head -1)
+    
+    if [ -z "$smartsync_ca_dir" ]; then
+        log ERROR "SmartSync CA directory not found. Please generate certificates first."
+        return 1
+    fi
+    
+    if [ -z "$smartsync_id_dir" ]; then
+        log ERROR "SmartSync identity directory not found. Please generate certificates first."
+        return 1
+    fi
+    
+    # Import CA
+    ca_file=$(find "$smartsync_ca_dir" -name "PowerScale-SmartSync-rootCA-*.pem" -type f 2>/dev/null | head -1)
+    if [ -n "$ca_file" ]; then
+        ca_name=$(basename "$ca_file" .pem)
+        log INFO "Importing SmartSync CA: $ca_name"
+        isi dm certificates ca create "$ca_file" --name="$ca_name" && {
+            log INFO "SmartSync CA imported successfully: $ca_name"
+        } || {
+            log ERROR "Failed to import SmartSync CA: $ca_name"
+            return 1
+        }
+    else
+        log ERROR "SmartSync CA file not found in: $smartsync_ca_dir"
+        return 1
+    fi
+    
+    # Import identity certificates
+    log INFO "=== Importing SmartSync Identity Certificates ==="
+    imported_count=0
+    failed_count=0
+    
+    for id_file in "$smartsync_id_dir"/smartsync-identity-*.pem; do
+        if [ -f "$id_file" ]; then
+            id_name=$(basename "$id_file" .pem)
+            id_key="${id_file%.pem}.key"
+            
+            if [ -f "$id_key" ]; then
+                log INFO "Importing SmartSync identity: $id_name"
+                isi dm certificates identity create "$id_file" --certificate-key-path="$id_key" --name="$id_name" && {
+                    log INFO "SmartSync identity imported successfully: $id_name"
+                    imported_count=$((imported_count + 1))
+                } || {
+                    log ERROR "Failed to import SmartSync identity: $id_name"
+                    failed_count=$((failed_count + 1))
+                }
+            else
+                log ERROR "Key file not found for: $id_name"
+                failed_count=$((failed_count + 1))
+            fi
+        fi
+    done
+    
+    log INFO "=== SmartSync Identity Import Summary ==="
+    log INFO "Total identity certificates imported: $imported_count"
+    log INFO "Failed: $failed_count"
+    
+    if [ $failed_count -gt 0 ]; then
+        return 1
+    fi
+    
+    log INFO "=== Current SmartSync CA Certificates ==="
+    isi dm certificates ca list
+    
+    log INFO "=== Current SmartSync Identity Certificates ==="
+    isi dm certificates identity list
+}
+
+find_smartsync_ca() {
+    smartsync_ca_path="${CERTS_PATH}/smartsync"
+    if [ -d "$smartsync_ca_path" ]; then
+        find "$smartsync_ca_path" -name "PowerScale-SmartSync-rootCA-*.pem" -type f | head -1
+    fi
+}
+
+generate_suffix() {
+    # Generate random 3-character suffix
+    cat /dev/urandom | tr -dc 'a-z0-9' | fold -w 3 | head -n 1
+}
 
 export_root_ca() {
     ca_id="$1"
@@ -2587,6 +3296,112 @@ main() {
                 ;;
             --webadmin-cert-default-view)
                 WEBADMIN_DEFAULT_VIEW=true
+                shift
+                ;;
+            --smartsync-ca-generate)
+                SMARTSYNC_CA_GENERATE=true
+                shift
+                ;;
+            --smartsync-id-generate)
+                SMARTSYNC_ID_GENERATE=true
+                shift
+                ;;
+            --smartsync-ca-import)
+                SMARTSYNC_CA_IMPORT="$2"
+                shift 2
+                ;;
+            --smartsync-ca-import=*)
+                SMARTSYNC_CA_IMPORT="${1#*=}"
+                shift
+                ;;
+            --smartsync-ca-list)
+                SMARTSYNC_CA_LIST=true
+                shift
+                ;;
+            --smartsync-ca-view)
+                SMARTSYNC_CA_VIEW=true
+                shift
+                ;;
+            --smartsync-ca-view=*)
+                SMARTSYNC_CA_VIEW=true
+                SMARTSYNC_CA_VIEW_ID="${1#*=}"
+                shift
+                ;;
+            --smartsync-ca-delete)
+                SMARTSYNC_CA_DELETE=true
+                shift
+                ;;
+            --smartsync-ca-delete=*)
+                SMARTSYNC_CA_DELETE=true
+                SMARTSYNC_CA_DELETE_ID="${1#*=}"
+                shift
+                ;;
+            --smartsync-ca-export)
+                SMARTSYNC_CA_EXPORT=true
+                shift
+                ;;
+            --smartsync-ca-export=*)
+                SMARTSYNC_CA_EXPORT=true
+                SMARTSYNC_CA_EXPORT_ID="${1#*=}"
+                shift
+                ;;
+            --smartsync-id-import)
+                SMARTSYNC_ID_IMPORT="$2"
+                shift 2
+                ;;
+            --smartsync-id-import=*)
+                SMARTSYNC_ID_IMPORT="${1#*=}"
+                shift
+                ;;
+            --smartsync-id-list)
+                SMARTSYNC_ID_LIST=true
+                shift
+                ;;
+            --smartsync-id-view)
+                SMARTSYNC_ID_VIEW=true
+                shift
+                ;;
+            --smartsync-id-view=*)
+                SMARTSYNC_ID_VIEW=true
+                SMARTSYNC_ID_VIEW_ID="${1#*=}"
+                shift
+                ;;
+            --smartsync-id-delete)
+                SMARTSYNC_ID_DELETE=true
+                shift
+                ;;
+            --smartsync-id-delete=*)
+                SMARTSYNC_ID_DELETE=true
+                SMARTSYNC_ID_DELETE_ID="${1#*=}"
+                shift
+                ;;
+            --smartsync-id-export)
+                SMARTSYNC_ID_EXPORT=true
+                shift
+                ;;
+            --smartsync-id-export=*)
+                SMARTSYNC_ID_EXPORT=true
+                SMARTSYNC_ID_EXPORT_ID="${1#*=}"
+                shift
+                ;;
+            --smartsync-auto-generate)
+                SMARTSYNC_AUTO_GENERATE=true
+                shift
+                ;;
+            --smartsync-auto-import-all)
+                SMARTSYNC_AUTO_IMPORT_ALL=true
+                shift
+                ;;
+            --smartsync-tgz)
+                SMARTSYNC_TGZ=true
+                shift
+                ;;
+            --smartsync-clusters)
+                SMARTSYNC_CLUSTERS="$2"
+                shift 2
+                ;;
+            --smartsync-clusters=*)
+                SMARTSYNC_CLUSTERS="${1#*=}"
                 shift
                 ;;
             --webadmin-cert-generate)
@@ -3215,6 +4030,36 @@ main() {
         webadmin_set_default "$WEBADMIN_DEFAULT_SET_NAME"
     elif [ "$WEBADMIN_DEFAULT_VIEW" = true ]; then
         webadmin_view_default
+    elif [ -n "$SMARTSYNC_CA_IMPORT" ]; then
+        smartsync_ca_import "$SMARTSYNC_CA_IMPORT"
+    elif [ "$SMARTSYNC_CA_GENERATE" = true ]; then
+        smartsync_ca_generate
+    elif [ "$SMARTSYNC_ID_GENERATE" = true ]; then
+        smartsync_id_generate_all
+    elif [ "$SMARTSYNC_CA_LIST" = true ]; then
+        smartsync_ca_list
+    elif [ "$SMARTSYNC_CA_VIEW" = true ]; then
+        smartsync_ca_view "$SMARTSYNC_CA_VIEW_ID"
+    elif [ "$SMARTSYNC_CA_DELETE" = true ]; then
+        smartsync_ca_delete "$SMARTSYNC_CA_DELETE_ID"
+    elif [ "$SMARTSYNC_CA_EXPORT" = true ]; then
+        smartsync_ca_export "$SMARTSYNC_CA_EXPORT_ID"
+    elif [ -n "$SMARTSYNC_ID_IMPORT" ]; then
+        smartsync_id_import "$SMARTSYNC_ID_IMPORT"
+    elif [ "$SMARTSYNC_ID_LIST" = true ]; then
+        smartsync_id_list
+    elif [ "$SMARTSYNC_ID_VIEW" = true ]; then
+        smartsync_id_view "$SMARTSYNC_ID_VIEW_ID"
+    elif [ "$SMARTSYNC_ID_DELETE" = true ]; then
+        smartsync_id_delete "$SMARTSYNC_ID_DELETE_ID"
+    elif [ "$SMARTSYNC_ID_EXPORT" = true ]; then
+        smartsync_id_export "$SMARTSYNC_ID_EXPORT_ID"
+    elif [ "$SMARTSYNC_AUTO_GENERATE" = true ]; then
+        smartsync_auto_generate "$SMARTSYNC_CLUSTERS"
+    elif [ "$SMARTSYNC_AUTO_IMPORT_ALL" = true ]; then
+        smartsync_auto_import_all
+    elif [ "$SMARTSYNC_TGZ" = true ]; then
+        smartsync_create_tgz
     elif [ -n "$PEER_IMPORT" ]; then
         log WARN "REMINDER: Ensure the correct Root CA has been imported locally before importing peer certificates."
         printf "Continue? (yes/no): "
