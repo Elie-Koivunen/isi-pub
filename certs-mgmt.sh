@@ -2,7 +2,7 @@
 
 ################################################################################
 # PowerScale SIQ Certificate Management Script
-# Version: 1.13.0
+# Version: 1.14.0
 # Author: Elie Koivunen (Elie.Koivunen@dell.com)
 # License: MIT
 #
@@ -11,10 +11,26 @@
 # functionality to install, list, and package certificates for distribution.
 #
 # CHANGELOG:
+#   1.14.0 - Added webadmin certificate management operations (isi certificate server)
+#           - Added --webadmin-cert-generate to generate webadmin server certificates
+#           - Added --webadmin-cert-list to list webadmin certificates
+#           - Added --webadmin-cert-view[=ID] to view webadmin certificate details
+#           - Added --webadmin-cert-import=FILENAME to import webadmin certificates
+#           - Added --webadmin-cert-delete[=ID] to delete webadmin certificates
+#           - Added --webadmin-cert-export[=ID] to export webadmin certificates
+#           - Added --webadmin-cert-default-set[=NAME] to set webadmin certificate as default
+#           - Added --webadmin-cert-default-view to view current default webadmin certificate
+#           - Webadmin export path: /ifs/.ifsvar/modules/isi_certs/system/server/zone_1/certs
+#           - Webadmin certificates are self-signed (independent of Root CA)
 #   1.13.0 - Added --siq-certs-check-expiry[=DAYS] to check certificate expiration
 #           - Checks Root CA, server, and peer certificates expiring within specified days (default: 30)
 #           - Added --siq-certs-validate to validate installed certificates
 #           - Validates status of all installed certificates and reports validity
+#           - Renamed --siq-clusters-server to --siq-server for shorter syntax
+#           - Fixed TGZ package to include server- prefix on server certificate files
+#           - TGZ package now includes both server- and peer- versions for all clusters
+#           - Enhanced import script to prompt for server/peer selection per cluster
+#           - Fixed Root CA delete to support comma-separated IDs
 #   1.12.0 - Added --siq-certs-tgz switch to create package with certificates and import commands
 #           - Creates .tgz file containing all generated certificates
 #           - Generates import script with all import commands
@@ -214,7 +230,7 @@ set -e
 # Configuration and Metadata
 ################################################################################
 
-SCRIPT_VERSION="1.13.0"
+SCRIPT_VERSION="1.14.0"
 SCRIPT_NAME="certs-mgmt"
 SCRIPT_AUTHOR="Elie.Koivunen@dell.com"
 SCRIPT_DATE="2024-11-19"
@@ -231,7 +247,7 @@ DEFAULT_CA_NAME="PowerScale-SyncIQ-rootCA"
 # Runtime variables
 CERTS_PATH=""
 CLUSTERS=""
-CLUSTERS_SERVER=""
+SIQ_SERVER=""
 CLUSTERS_PEER=""
 INSTALL_CLUSTER=""
 LIST_CERTS=false
@@ -272,6 +288,18 @@ SERVER_IMPORT=""
 PEER_IMPORT=""
 ROOTCA_LIST=false
 ROOTCA_VIEW=false
+WEBADMIN_GENERATE=false
+WEBADMIN_LIST=false
+WEBADMIN_VIEW=false
+WEBADMIN_VIEW_ID=""
+WEBADMIN_IMPORT=""
+WEBADMIN_DELETE=false
+WEBADMIN_DELETE_ID=""
+WEBADMIN_EXPORT=false
+WEBADMIN_EXPORT_ID=""
+WEBADMIN_DEFAULT_SET=false
+WEBADMIN_DEFAULT_SET_NAME=""
+WEBADMIN_DEFAULT_VIEW=false
 ROOTCA_ID=""
 SERVER_VIEW=false
 SERVERS_LIST=false
@@ -375,9 +403,25 @@ Operations:
   --siq-certs-peer-delete[=ID]          Delete peer certificate (optional ID, prompts if not provided)
   --siq-certs-peer-export[=ID]          Export peer certificate (optional ID, prompts if not provided)
 
+Webadmin Certificate Operations (isi certificate server):
+  --webadmin-cert-generate             Generate webadmin server certificate
+  --webadmin-cert-list                 List currently imported webadmin certificates
+  --webadmin-cert-view[=ID]            View webadmin certificate details
+  --webadmin-cert-import=FILENAME      Import webadmin certificate
+  --webadmin-cert-delete[=ID]          Delete webadmin certificate (optional ID, prompts if not provided)
+  --webadmin-cert-export[=ID]          Export webadmin certificate (optional ID, prompts if not provided)
+  --webadmin-cert-default-set[=NAME]  Set webadmin certificate as default by name (optional, prompts if not provided)
+  --webadmin-cert-default-view         View current default webadmin certificate
+                                        Uses: isi certificate settings modify --default-https-certificate
+                                        Export path: /ifs/.ifsvar/modules/isi_certs/system/server/zone_1/certs
+
 Required Options:
   --siq-clusters=CLUSTERS                 Comma-separated list of cluster names
                                           (required for --siq-certs-auto-generate, --siq-certs-server-generate)
+  --siq-server=CLUSTERS                  Comma-separated list of server clusters
+                                          (for --siq-certs-auto-generate, separate from peers)
+  --siq-peers=CLUSTERS                  Comma-separated list of peer clusters
+                                          (for --siq-certs-auto-generate, separate from servers)
   --siq-certs-param-ca-name=NAME          CA name
                                           (required for --siq-certs-rootca-generate)
 
@@ -844,7 +888,7 @@ generate_certificates() {
     CERTS_PATH="$servers_path"
     
     # Determine which clusters to use for server certificates
-    server_clusters="$CLUSTERS_SERVER"
+    server_clusters="$SIQ_SERVER"
     if [ -z "$server_clusters" ]; then
         server_clusters="$clusters"
     fi
@@ -1053,8 +1097,67 @@ generate_certificates() {
         
         # Copy all certificate files
         cp -r "$rootca_path"/* "$package_dir/" 2>/dev/null
-        cp -r "$servers_path"/* "$package_dir/" 2>/dev/null
         cp -r "$peers_path"/* "$package_dir/" 2>/dev/null
+        
+        # Copy and rename server certificate files with server- prefix
+        # Also generate peer versions for server clusters
+        if [ -n "$server_clusters" ]; then
+            saved_IFS="$IFS"
+            IFS=','
+            for cluster in $server_clusters; do
+                cluster=$(echo "$cluster" | tr -d ' ')
+                cert_file=$(find "$servers_path" -name "cls-${cluster}-expire-*.pem" -type f 2>/dev/null | head -1)
+                key_file=$(find "$servers_path" -name "cls-${cluster}-expire-*.key" -type f 2>/dev/null | head -1)
+                crt_file=$(find "$servers_path" -name "cls-${cluster}-expire-*.crt" -type f 2>/dev/null | head -1)
+                csr_file=$(find "$servers_path" -name "cls-${cluster}-expire-*.csr" -type f 2>/dev/null | head -1)
+                
+                if [ -n "$cert_file" ]; then
+                    cert_basename=$(basename "$cert_file" .pem)
+                    date_octet=$(echo "$cert_basename" | sed 's/cls-.*-expire-//')
+                    server_name="server-cls-${cluster}-expire-${date_octet}"
+                    peer_name="peer-cls-${cluster}-expire-${date_octet}"
+                    
+                    # Copy server version
+                    cp "$cert_file" "${package_dir}/${server_name}.pem" 2>/dev/null
+                    cp "$key_file" "${package_dir}/${server_name}.key" 2>/dev/null
+                    cp "$crt_file" "${package_dir}/${server_name}.crt" 2>/dev/null
+                    cp "$csr_file" "${package_dir}/${server_name}.csr" 2>/dev/null
+                    
+                    # Also copy as peer version (for clusters that need both)
+                    cp "$cert_file" "${package_dir}/${peer_name}.pem" 2>/dev/null
+                    cp "$key_file" "${package_dir}/${peer_name}.key" 2>/dev/null
+                    cp "$crt_file" "${package_dir}/${peer_name}.crt" 2>/dev/null
+                    cp "$csr_file" "${package_dir}/${peer_name}.csr" 2>/dev/null
+                fi
+            done
+            IFS="$saved_IFS"
+        fi
+        
+        # Also generate server versions for peer clusters
+        if [ -n "$peer_clusters" ]; then
+            saved_IFS="$IFS"
+            IFS=','
+            for cluster in $peer_clusters; do
+                cluster=$(echo "$cluster" | tr -d ' ')
+                cert_file=$(find "$peers_path" -name "peer-cls-${cluster}-expire-*.pem" -type f 2>/dev/null | head -1)
+                key_file=$(find "$peers_path" -name "peer-cls-${cluster}-expire-*.key" -type f 2>/dev/null | head -1)
+                crt_file=$(find "$peers_path" -name "peer-cls-${cluster}-expire-*.crt" -type f 2>/dev/null | head -1)
+                csr_file=$(find "$peers_path" -name "peer-cls-${cluster}-expire-*.csr" -type f 2>/dev/null | head -1)
+                
+                if [ -n "$cert_file" ]; then
+                    cert_basename=$(basename "$cert_file" .pem)
+                    date_octet=$(echo "$cert_basename" | sed 's/peer-cls-.*-expire-//')
+                    server_name="server-cls-${cluster}-expire-${date_octet}"
+                    
+                    # Also copy as server version (for clusters that need both)
+                    cp "$cert_file" "${package_dir}/${server_name}.pem" 2>/dev/null
+                    cp "$key_file" "${package_dir}/${server_name}.key" 2>/dev/null
+                    cp "$crt_file" "${package_dir}/${server_name}.crt" 2>/dev/null
+                    cp "$csr_file" "${package_dir}/${server_name}.csr" 2>/dev/null
+                fi
+            done
+            IFS="$saved_IFS"
+        fi
         
         # Create import script
         import_script="${package_dir}/import_certs.sh"
@@ -1064,50 +1167,96 @@ generate_certificates() {
         echo "# PowerScale SyncIQ Certificate Import Script" >> "$import_script"
         echo "# Generated by certs-mgmt.sh" >> "$import_script"
         echo "" >> "$import_script"
+        echo "echo \"=== PowerScale SyncIQ Certificate Import ===\"" >> "$import_script"
+        echo "echo \"\"" >> "$import_script"
+        echo "echo \"This script will help you import certificates for your clusters.\"" >> "$import_script"
+        echo "echo \"You will be prompted for each cluster to choose:\"" >> "$import_script"
+        echo "echo \"  1 - Import as server certificate\"" >> "$import_script"
+        echo "echo \"  2 - Import as peer certificate\"" >> "$import_script"
+        echo "echo \"  3 - Import as both server and peer\"" >> "$import_script"
+        echo "echo \"  4 - Skip this cluster\"" >> "$import_script"
+        echo "echo \"\"" >> "$import_script"
+        echo "" >> "$import_script"
         echo "echo \"=== Importing Root CA ===\"" >> "$import_script"
         echo "isi certificate authority import --name=\"${ca_name}\" --certificate-path=\"${ca_name}.pem\"" >> "$import_script"
-        echo "" >> "$import_script"
-        echo "echo \"=== Importing Server Certificates ===\"" >> "$import_script"
+        echo "echo \"Root CA imported successfully\"" >> "$import_script"
+        echo "echo \"\"" >> "$import_script"
         
-        # Generate server import commands
+        # Build list of all clusters
+        all_clusters=""
         if [ -n "$server_clusters" ]; then
-            saved_IFS="$IFS"
-            IFS=','
-            for cluster in $server_clusters; do
-                cluster=$(echo "$cluster" | tr -d ' ')
-                cert_file=$(find "$servers_path" -name "cls-${cluster}-expire-*.pem" -type f 2>/dev/null | head -1)
-                key_file=$(find "$servers_path" -name "cls-${cluster}-expire-*.key" -type f 2>/dev/null | head -1)
-                if [ -n "$cert_file" ] && [ -n "$key_file" ]; then
-                    cert_basename=$(basename "$cert_file" .pem)
-                    date_octet=$(echo "$cert_basename" | sed 's/cls-.*-expire-//')
-                    server_name="server-cls-${cluster}-expire-${date_octet}"
-                    echo "isi sync certificates server import --certificate-path=${cert_basename}.pem --certificate-key-path=${cert_basename}.key --name=${server_name}" >> "$import_script"
-                fi
-            done
-            IFS="$saved_IFS"
+            all_clusters="${server_clusters}"
+        fi
+        if [ -n "$peer_clusters" ]; then
+            if [ -n "$all_clusters" ]; then
+                all_clusters="${all_clusters},${peer_clusters}"
+            else
+                all_clusters="${peer_clusters}"
+            fi
         fi
         
-        echo "" >> "$import_script"
-        echo "echo \"=== Importing Peer Certificates ===\"" >> "$import_script"
-        
-        # Generate peer import commands
-        if [ -n "$peer_clusters" ]; then
+        # Generate interactive prompts for each cluster
+        if [ -n "$all_clusters" ]; then
             saved_IFS="$IFS"
             IFS=','
-            for cluster in $peer_clusters; do
+            for cluster in $all_clusters; do
                 cluster=$(echo "$cluster" | tr -d ' ')
-                cert_file=$(find "$peers_path" -name "peer-cls-${cluster}-expire-*.pem" -type f 2>/dev/null | head -1)
+                
+                # Get the date octet for this cluster
+                cert_file=$(find "$servers_path" -name "cls-${cluster}-expire-*.pem" -type f 2>/dev/null | head -1)
+                if [ -z "$cert_file" ]; then
+                    cert_file=$(find "$peers_path" -name "peer-cls-${cluster}-expire-*.pem" -type f 2>/dev/null | head -1)
+                fi
                 if [ -n "$cert_file" ]; then
                     cert_basename=$(basename "$cert_file" .pem)
-                    peer_name="$cert_basename"
-                    echo "isi sync certificates peer import --certificate-path=${cert_basename}.pem --name=${peer_name}" >> "$import_script"
+                    date_octet=$(echo "$cert_basename" | sed 's/.*-expire-//')
                 fi
+                
+                echo "" >> "$import_script"
+                echo "echo \"=== Cluster: ${cluster} ===\"" >> "$import_script"
+                echo "echo \"Available certificates for ${cluster}:\"" >> "$import_script"
+                echo "echo \"  - server-cls-${cluster}-expire-${date_octet}.pem\"" >> "$import_script"
+                echo "echo \"  - peer-cls-${cluster}-expire-${date_octet}.pem\"" >> "$import_script"
+                echo "echo \"\"" >> "$import_script"
+                echo "echo -n \"Import ${cluster} as (1=server, 2=peer, 3=both, 4=skip) [default: 4]: \"" >> "$import_script"
+                echo "read choice" >> "$import_script"
+                echo "choice=\${choice:-4}" >> "$import_script"
+                echo "" >> "$import_script"
+                echo "case \"\$choice\" in" >> "$import_script"
+                echo "  1)" >> "$import_script"
+                echo "    echo \"Importing ${cluster} as server certificate...\"" >> "$import_script"
+                echo "    isi sync certificates server import --certificate-path=server-cls-${cluster}-expire-${date_octet}.pem --certificate-key-path=server-cls-${cluster}-expire-${date_octet}.key --name=server-cls-${cluster}-expire-${date_octet}" >> "$import_script"
+                echo "    echo \"Server certificate imported successfully\"" >> "$import_script"
+                echo "    ;;" >> "$import_script"
+                echo "  2)" >> "$import_script"
+                echo "    echo \"Importing ${cluster} as peer certificate...\"" >> "$import_script"
+                echo "    isi sync certificates peer import --certificate-path=peer-cls-${cluster}-expire-${date_octet}.pem --name=peer-cls-${cluster}-expire-${date_octet}" >> "$import_script"
+                echo "    echo \"Peer certificate imported successfully\"" >> "$import_script"
+                echo "    ;;" >> "$import_script"
+                echo "  3)" >> "$import_script"
+                echo "    echo \"Importing ${cluster} as both server and peer certificates...\"" >> "$import_script"
+                echo "    isi sync certificates server import --certificate-path=server-cls-${cluster}-expire-${date_octet}.pem --certificate-key-path=server-cls-${cluster}-expire-${date_octet}.key --name=server-cls-${cluster}-expire-${date_octet}" >> "$import_script"
+                echo "    isi sync certificates peer import --certificate-path=peer-cls-${cluster}-expire-${date_octet}.pem --name=peer-cls-${cluster}-expire-${date_octet}" >> "$import_script"
+                echo "    echo \"Both certificates imported successfully\"" >> "$import_script"
+                echo "    ;;" >> "$import_script"
+                echo "  4|*)" >> "$import_script"
+                echo "    echo \"Skipping ${cluster}\"" >> "$import_script"
+                echo "    ;;" >> "$import_script"
+                echo "esac" >> "$import_script"
+                echo "echo \"\"" >> "$import_script"
             done
             IFS="$saved_IFS"
         fi
         
         echo "" >> "$import_script"
         echo "echo \"=== Import Complete ===\"" >> "$import_script"
+        echo "echo \"\"" >> "$import_script"
+        echo "echo \"Current certificates:\"" >> "$import_script"
+        echo "echo \"Server certificates:\"" >> "$import_script"
+        echo "isi sync certificates server list" >> "$import_script"
+        echo "echo \"\"" >> "$import_script"
+        echo "echo \"Peer certificates:\"" >> "$import_script"
+        echo "isi sync certificates peer list" >> "$import_script"
         
         chmod +x "$import_script"
         
@@ -1438,36 +1587,60 @@ list_certificates() {
 }
 
 delete_root_ca() {
-    ca_id="$1"
+    ca_ids="$1"
     
-    if [ -z "$ca_id" ]; then
+    if [ -z "$ca_ids" ]; then
         log ERROR "No Root CA ID provided"
         return 1
     fi
     
-    log INFO "Deleting Root CA with ID: $ca_id"
-    
-    if [ "$FORCE" = false ]; then
-        log WARN "WARNING: This will permanently delete the Root CA certificate"
-        printf "Continue? (yes/no): "
-        read response
-        if [ "$response" != "yes" ]; then
-            log INFO "Operation cancelled by user."
-            return 0
+    # Split comma-separated IDs
+    saved_IFS="$IFS"
+    IFS=','
+    deleted_count=0
+    failed_count=0
+    for ca_id in $ca_ids; do
+        ca_id=$(echo "$ca_id" | tr -d ' ')
+        
+        if [ -z "$ca_id" ]; then
+            continue
         fi
-        isi certificate authority delete --id="$ca_id" || {
-            log ERROR "Failed to delete Root CA with ID: $ca_id"
-            return 1
-        }
-    else
-        log INFO "Force mode enabled - proceeding without prompt"
-        isi certificate authority delete --id="$ca_id" --force || {
-            log ERROR "Failed to delete Root CA with ID: $ca_id"
-            return 1
-        }
-    fi
+
+        log INFO "Deleting Root CA with ID: $ca_id"
     
-    log INFO "Root CA deleted successfully: $ca_id"
+        if [ "$FORCE" = false ]; then
+            log WARN "WARNING: This will permanently delete the Root CA certificate"
+            printf "Continue? (yes/no): "
+            read response
+            if [ "$response" != "yes" ]; then
+                log INFO "Operation cancelled by user."
+                return 0
+            fi
+            isi certificate authority delete --id="$ca_id" && {
+                log INFO "Root CA deleted successfully: $ca_id"
+                deleted_count=$((deleted_count + 1))
+            } || {
+                log ERROR "Failed to delete Root CA with ID: $ca_id"
+                failed_count=$((failed_count + 1))
+            }
+        else
+            log INFO "Force mode enabled - proceeding without prompt"
+            isi certificate authority delete --id="$ca_id" --force && {
+                log INFO "Root CA deleted successfully: $ca_id"
+                deleted_count=$((deleted_count + 1))
+            } || {
+                log ERROR "Failed to delete Root CA with ID: $ca_id"
+                failed_count=$((failed_count + 1))
+            }
+        fi
+    done
+    IFS="$saved_IFS"
+
+    log INFO "Delete summary: $deleted_count deleted, $failed_count failed"
+    
+    if [ $failed_count -gt 0 ]; then
+        return 1
+    fi
 }
 
 delete_server_cert() {
@@ -1510,6 +1683,315 @@ delete_server_cert() {
     done
     IFS="$saved_IFS"
 }
+
+################################################################################
+# Webadmin Certificate Functions (isi certificate server)
+################################################################################
+
+webadmin_generate() {
+    log INFO "=== Generating Webadmin Certificate ==="
+    
+    # Generate webadmin certificate (self-signed, independent)
+    log INFO "Generating self-signed webadmin certificate..."
+    
+    # Calculate expiry date
+    if date -v+10y >/dev/null 2>&1; then
+        expiry_date=$(date -v+10y +%d-%B-%Y)
+    else
+        expiry_date=$(date -d "+10 years" +%d-%B-%Y)
+    fi
+    
+    # Create output directory
+    output_dir="${DEFAULT_CERTS_PATH}/webadmin"
+    mkdir -p "$output_dir"
+    
+    # Generate certificate using openssl (self-signed)
+    cert_name="webadmin-server-expire-$(date +%Y%m%d)-$(openssl rand -hex 2)"
+    
+    cd "$output_dir" || {
+        log ERROR "Failed to change to webadmin directory"
+        return 1
+    }
+    
+    # Generate private key
+    openssl genrsa -out "${cert_name}.key" 2048 2>/dev/null || {
+        log ERROR "Failed to generate private key"
+        return 1
+    }
+    
+    # Generate self-signed certificate
+    openssl req -new -x509 -key "${cert_name}.key" -out "${cert_name}.pem" -days 3650 -subj "/C=FI/ST=EET/L=CyberTron/O=PowerScale/CN=webadmin" 2>/dev/null || {
+        log ERROR "Failed to generate self-signed certificate"
+        return 1
+    }
+    
+    # Generate CRT format
+    openssl x509 -in "${cert_name}.pem" -out "${cert_name}.crt" 2>/dev/null || {
+        log ERROR "Failed to generate CRT format"
+        return 1
+    }
+    
+    log INFO "Webadmin certificate created successfully: ${cert_name}.pem"
+    log INFO "  Location: $output_dir"
+    log INFO "  Files created:"
+    log INFO "    ${cert_name}.pem - Webadmin certificate (PEM format) - USE THIS for import"
+    log INFO "    ${cert_name}.crt - Webadmin certificate (CRT format) - Alternative format"
+    log INFO "    ${cert_name}.key - Private key - KEEP SECURE"
+    log INFO "  Recommended: Use ${cert_name}.pem for webadmin certificate import"
+}
+
+webadmin_list() {
+    log INFO "=== Webadmin Certificates ==="
+    isi certificate server list 2>/dev/null || log ERROR "Failed to list webadmin certificates"
+}
+
+webadmin_view() {
+    cert_id="$1"
+    
+    if [ -z "$cert_id" ]; then
+        log ERROR "No webadmin certificate ID provided"
+        return 1
+    fi
+    
+    log INFO "=== Webadmin Certificate Details ==="
+    isi certificate server view --id="$cert_id" 2>/dev/null || log ERROR "Failed to view webadmin certificate with ID: $cert_id"
+}
+
+webadmin_import() {
+    cert_file="$1"
+    
+    if [ -z "$cert_file" ]; then
+        log ERROR "No certificate file provided"
+        return 1
+    fi
+    
+    if [ ! -f "$cert_file" ]; then
+        log ERROR "Certificate file not found: $cert_file"
+        return 1
+    fi
+    
+    # Find the corresponding key file
+    cert_dir=$(dirname "$cert_file")
+    cert_basename=$(basename "$cert_file" .pem)
+    key_file="${cert_dir}/${cert_basename}.key"
+    
+    if [ ! -f "$key_file" ]; then
+        log ERROR "Key file not found: $key_file"
+        return 1
+    fi
+    
+    log INFO "=== Importing Webadmin Certificate ==="
+    log INFO "Certificate file: $cert_file"
+    log INFO "Key file: $key_file"
+    
+    # Extract certificate name from filename
+    cert_name=$(basename "$cert_file" .pem)
+    
+    isi certificate server import --name="$cert_name" --certificate-path="$cert_file" --certificate-key-path="$key_file" || {
+        log ERROR "Failed to import webadmin certificate"
+        return 1
+    }
+    
+    log INFO "Webadmin certificate imported successfully: $cert_name"
+    
+    # List webadmin certificates after import
+    log INFO "=== Current Webadmin Certificates ==="
+    isi certificate server list
+}
+
+webadmin_delete() {
+    cert_ids="$1"
+    
+    if [ -z "$cert_ids" ]; then
+        log ERROR "No webadmin certificate ID provided"
+        return 1
+    fi
+    
+    # Split comma-separated IDs
+    saved_IFS="$IFS"
+    IFS=','
+    deleted_count=0
+    failed_count=0
+    for cert_id in $cert_ids; do
+        cert_id=$(echo "$cert_id" | tr -d ' ')
+        
+        if [ -z "$cert_id" ]; then
+            continue
+        fi
+
+        log INFO "Deleting webadmin certificate with ID: $cert_id"
+        
+        if [ "$FORCE" = false ]; then
+            log WARN "WARNING: This will permanently delete the webadmin certificate"
+            printf "Continue? (yes/no): "
+            read response
+            if [ "$response" != "yes" ]; then
+                log INFO "Operation cancelled by user."
+                continue
+            fi
+            isi certificate server delete --id="$cert_id" && {
+                log INFO "Webadmin certificate deleted successfully: $cert_id"
+                deleted_count=$((deleted_count + 1))
+            } || {
+                log ERROR "Failed to delete webadmin certificate with ID: $cert_id"
+                failed_count=$((failed_count + 1))
+            }
+        else
+            log INFO "Force mode enabled - proceeding without prompt"
+            isi certificate server delete --id="$cert_id" --force && {
+                log INFO "Webadmin certificate deleted successfully: $cert_id"
+                deleted_count=$((deleted_count + 1))
+            } || {
+                log ERROR "Failed to delete webadmin certificate with ID: $cert_id"
+                failed_count=$((failed_count + 1))
+            }
+        fi
+    done
+    IFS="$saved_IFS"
+
+    log INFO "Delete summary: $deleted_count deleted, $failed_count failed"
+    
+    if [ $failed_count -gt 0 ]; then
+        return 1
+    fi
+}
+
+webadmin_export() {
+    cert_id="$1"
+    
+    if [ -z "$cert_id" ]; then
+        # List available webadmin certificates and prompt for selection
+        log INFO "=== Available Webadmin Certificates ==="
+        isi certificate server list 2>/dev/null || {
+            log ERROR "Failed to list webadmin certificates"
+            return 1
+        }
+        echo ""
+        printf "Enter the webadmin certificate ID to export: "
+        read selected_id
+        if [ -z "$selected_id" ]; then
+            log ERROR "No ID provided"
+            return 1
+        fi
+        cert_id="$selected_id"
+    fi
+    
+    # Source path (system directory)
+    source_path="/ifs/.ifsvar/modules/isi_certs/system/server/zone_1/certs"
+    
+    # Destination path (default certs path, adjacent to synciq)
+    dest_path="${DEFAULT_CERTS_PATH}/webadmin"
+    mkdir -p "$dest_path"
+    
+    log INFO "=== Exporting Webadmin Certificate ==="
+    log INFO "Certificate ID: $cert_id"
+    log INFO "Source path: $source_path"
+    log INFO "Destination path: $dest_path"
+    
+    if [ ! -d "$source_path" ]; then
+        log ERROR "Source path does not exist: $source_path"
+        return 1
+    fi
+    
+    # Copy certificate files from system directory
+    cert_file=$(find "$source_path" -name "${cert_id}*.crt" -type f 2>/dev/null | head -1)
+    if [ -n "$cert_file" ]; then
+        cert_basename=$(basename "$cert_file" .crt)
+        cert_ext="${cert_file##*.}"
+        new_name="${cert_basename}-webadmin-EXPORTED.crt"
+        cp "$cert_file" "${dest_path}/${new_name}" || {
+            log ERROR "Failed to copy certificate file"
+            return 1
+        }
+        log INFO "Certificate file copied: ${new_name}"
+    else
+        log ERROR "Certificate file not found for ID: $cert_id"
+        return 1
+    fi
+    
+    # Also try to find and copy the key file if it exists
+    key_file=$(find "$source_path" -name "${cert_id}*.key" -type f 2>/dev/null | head -1)
+    if [ -n "$key_file" ]; then
+        key_basename=$(basename "$key_file" .key)
+        new_key_name="${key_basename}-webadmin-EXPORTED.key"
+        cp "$key_file" "${dest_path}/${new_key_name}" || {
+            log WARN "Failed to copy key file (may not exist)"
+        }
+        log INFO "Key file copied: ${new_key_name}"
+    fi
+    
+    log INFO "Webadmin certificate exported successfully to: $dest_path"
+    log INFO "Exported files:"
+    ls -la "$dest_path"
+}
+
+webadmin_set_default() {
+    cert_name="$1"
+    
+    if [ -z "$cert_name" ]; then
+        # List available webadmin certificates and prompt for selection
+        log INFO "=== Available Webadmin Certificates ==="
+        isi certificate server list 2>/dev/null || {
+            log ERROR "Failed to list webadmin certificates"
+            return 1
+        }
+        echo ""
+        printf "Enter the webadmin certificate name to set as default: "
+        read selected_name
+        if [ -z "$selected_name" ]; then
+            log ERROR "No name provided"
+            return 1
+        fi
+        cert_name="$selected_name"
+    fi
+    
+    log INFO "=== Setting Webadmin Certificate as Default ==="
+    log INFO "Certificate name: $cert_name"
+    
+    isi certificate settings modify --default-https-certificate="$cert_name" || {
+        log ERROR "Failed to set webadmin certificate as default"
+        return 1
+    }
+    
+    log INFO "Webadmin certificate set as default successfully: $cert_name"
+    
+    # Show current settings
+    log INFO "=== Current Certificate Settings ==="
+    isi certificate settings view
+}
+
+webadmin_view_default() {
+    log INFO "=== Current Default Webadmin Certificate ==="
+    
+    # Get the default certificate name from settings
+    cert_name=$(isi certificate settings view 2>/dev/null | grep "Default HTTPS Certificate" -A 5 | grep "ID:" | awk '{print $2}')
+    
+    if [ -z "$cert_name" ]; then
+        log ERROR "Failed to get default certificate name"
+        return 1
+    fi
+    
+    log INFO "Default Certificate Name: $cert_name"
+    echo ""
+    
+    # Find the certificate ID from the server list
+    cert_id=$(isi certificate server list 2>/dev/null | grep "$cert_name" | awk '{print $1}')
+    
+    if [ -z "$cert_id" ]; then
+        log ERROR "Failed to find certificate ID for: $cert_name"
+        return 1
+    fi
+    
+    # Extract first 7 characters (short ID)
+    short_id=$(echo "$cert_id" | cut -c1-7)
+    
+    log INFO "Certificate ID: $short_id"
+    echo ""
+    
+    # View full certificate details using the short ID
+    isi certificate server view --id="$short_id" 2>/dev/null || log ERROR "Failed to view certificate with ID: $short_id"
+}
+
 
 export_root_ca() {
     ca_id="$1"
@@ -1875,8 +2357,8 @@ main() {
                 VALIDATE_CERTS=true
                 shift
                 ;;
-            --siq-clusters-server=*)
-                CLUSTERS_SERVER="${1#*=}"
+            --siq-server=*)
+                SIQ_SERVER="${1#*=}"
                 shift
                 ;;
             --siq-peers=*)
@@ -2089,6 +2571,102 @@ main() {
                 PEER_EXPORT_ID="${1#*=}"
                 shift
                 ;;
+            --webadmin-cert-default-set)
+                WEBADMIN_DEFAULT_SET=true
+                shift
+                # Check if next argument is a name (not starting with --)
+                if [ $# -gt 0 ] && ! echo "$1" | grep -q "^--"; then
+                    WEBADMIN_DEFAULT_SET_NAME="$1"
+                    shift
+                fi
+                ;;
+            --webadmin-cert-default-set=*)
+                WEBADMIN_DEFAULT_SET=true
+                WEBADMIN_DEFAULT_SET_NAME="${1#*=}"
+                shift
+                ;;
+            --webadmin-cert-default-view)
+                WEBADMIN_DEFAULT_VIEW=true
+                shift
+                ;;
+            --webadmin-cert-generate)
+                WEBADMIN_GENERATE=true
+                shift
+                ;;
+            --webadmin-cert-list)
+                WEBADMIN_LIST=true
+                shift
+                ;;
+            --webadmin-cert-view)
+                WEBADMIN_VIEW=true
+                if echo "$1" | grep -q "^--webadmin-cert-view="; then
+                    WEBADMIN_VIEW_ID="${1#*=}"
+                    shift
+                else
+                    shift
+                    # Check if next argument is an ID (not starting with --)
+                    if [ $# -gt 0 ] && ! echo "$1" | grep -q "^--"; then
+                        WEBADMIN_VIEW_ID="$1"
+                        shift
+                    fi
+                fi
+                ;;
+            --webadmin-cert-view=*)
+                WEBADMIN_VIEW=true
+                WEBADMIN_VIEW_ID="${1#*=}"
+                shift
+                ;;
+            --webadmin-cert-import)
+                WEBADMIN_IMPORT=true
+                shift
+                # Check if next argument is a file path (not starting with --)
+                if [ $# -gt 0 ] && ! echo "$1" | grep -q "^--"; then
+                    WEBADMIN_IMPORT="$1"
+                    shift
+                fi
+                ;;
+            --webadmin-cert-import=*)
+                WEBADMIN_IMPORT="${1#*=}"
+                shift
+                ;;
+            --webadmin-cert-delete)
+                WEBADMIN_DELETE=true
+                if echo "$1" | grep -q "^--webadmin-cert-delete="; then
+                    WEBADMIN_DELETE_ID="${1#*=}"
+                    shift
+                else
+                    shift
+                    # Check if next argument is an ID (not starting with --)
+                    if [ $# -gt 0 ] && ! echo "$1" | grep -q "^--"; then
+                        WEBADMIN_DELETE_ID="$1"
+                        shift
+                    fi
+                fi
+                ;;
+            --webadmin-cert-delete=*)
+                WEBADMIN_DELETE=true
+                WEBADMIN_DELETE_ID="${1#*=}"
+                shift
+                ;;
+            --webadmin-cert-export)
+                WEBADMIN_EXPORT=true
+                if echo "$1" | grep -q "^--webadmin-cert-export="; then
+                    WEBADMIN_EXPORT_ID="${1#*=}"
+                    shift
+                else
+                    shift
+                    # Check if next argument is an ID (not starting with --)
+                    if [ $# -gt 0 ] && ! echo "$1" | grep -q "^--"; then
+                        WEBADMIN_EXPORT_ID="$1"
+                        shift
+                    fi
+                fi
+                ;;
+            --webadmin-cert-export=*)
+                WEBADMIN_EXPORT=true
+                WEBADMIN_EXPORT_ID="${1#*=}"
+                shift
+                ;;
             --siq-certs-peer-import)
                 shift
                 # Check if next argument is a file path (not starting with --)
@@ -2251,8 +2829,8 @@ main() {
     
     # Validate required options
     if [ "$AUTO_GENERATE" = true ] || [ "$GENERATE_SERVER" = true ]; then
-        if [ -z "$CLUSTERS" ] && [ -z "$CLUSTERS_SERVER" ]; then
-            log ERROR "--siq-clusters or --siq-clusters-server is required for auto-generate and server-generate operations"
+        if [ -z "$CLUSTERS" ] && [ -z "$SIQ_SERVER" ]; then
+            log ERROR "--siq-clusters or --siq-server is required for auto-generate and server-generate operations"
             usage
             exit 1
         fi
@@ -2589,6 +3167,54 @@ main() {
         fi
         
         export_peer_cert "$PEER_EXPORT_ID" "$peer_name"
+    elif [ "$WEBADMIN_GENERATE" = true ]; then
+        webadmin_generate
+    elif [ "$WEBADMIN_LIST" = true ]; then
+        webadmin_list
+    elif [ "$WEBADMIN_VIEW" = true ]; then
+        if [ -z "$WEBADMIN_VIEW_ID" ]; then
+            # List available webadmin certificates and prompt for selection
+            log INFO "=== Available Webadmin Certificates ==="
+            isi certificate server list 2>/dev/null || {
+                log ERROR "Failed to list webadmin certificates"
+                exit 1
+            }
+            echo ""
+            printf "Enter the webadmin certificate ID to view: "
+            read selected_id
+            if [ -z "$selected_id" ]; then
+                log ERROR "No ID provided"
+                exit 1
+            fi
+            WEBADMIN_VIEW_ID="$selected_id"
+        fi
+        webadmin_view "$WEBADMIN_VIEW_ID"
+    elif [ -n "$WEBADMIN_IMPORT" ]; then
+        webadmin_import "$WEBADMIN_IMPORT"
+    elif [ "$WEBADMIN_DELETE" = true ]; then
+        if [ -z "$WEBADMIN_DELETE_ID" ]; then
+            # List available webadmin certificates and prompt for selection
+            log INFO "=== Available Webadmin Certificates ==="
+            isi certificate server list 2>/dev/null || {
+                log ERROR "Failed to list webadmin certificates"
+                exit 1
+            }
+            echo ""
+            printf "Enter the webadmin certificate ID to delete: "
+            read selected_id
+            if [ -z "$selected_id" ]; then
+                log ERROR "No ID provided"
+                exit 1
+            fi
+            WEBADMIN_DELETE_ID="$selected_id"
+        fi
+        webadmin_delete "$WEBADMIN_DELETE_ID"
+    elif [ "$WEBADMIN_EXPORT" = true ]; then
+        webadmin_export "$WEBADMIN_EXPORT_ID"
+    elif [ "$WEBADMIN_DEFAULT_SET" = true ]; then
+        webadmin_set_default "$WEBADMIN_DEFAULT_SET_NAME"
+    elif [ "$WEBADMIN_DEFAULT_VIEW" = true ]; then
+        webadmin_view_default
     elif [ -n "$PEER_IMPORT" ]; then
         log WARN "REMINDER: Ensure the correct Root CA has been imported locally before importing peer certificates."
         printf "Continue? (yes/no): "
